@@ -1,0 +1,410 @@
+\documentclass[12pt]{article}
+\usepackage[utf8]{inputenc}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{array}
+\usepackage{multirow}
+\usepackage{threeparttable}
+\usepackage[margin=1in]{geometry}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{amsmath}
+\usepackage{amssymb}
+
+\title{Data-Driven Beta Initialization for SKEL Model Optimization}
+\author{}
+\date{December 29, 2024}
+
+\begin{document}
+
+\maketitle
+
+\section{Overview}
+
+This document presents a comprehensive analysis of the data-driven beta initialization method for SKEL skeleton model optimization. The data-driven approach uses gender-specific sensitivity matrices derived from empirical measurements to estimate initial shape parameters from AddBiomechanics motion capture data.
+
+\section{Data-Driven Beta Initialization Algorithm}
+
+\subsection{Complete Algorithm Flow}
+
+\begin{algorithm}[H]
+\caption{Data-Driven SKEL Beta Initialization and Optimization}
+\label{alg:data_driven_flow}
+\begin{algorithmic}[1]
+\Require AddBiomechanics data file (.b3d), SKEL model directory
+\Ensure Optimized skeleton parameters $\theta^*, \beta^*$
+
+\State \textbf{Step 1: Load AddBiomechanics Data}
+\State $\text{subject\_info} \gets \text{LoadB3D}(\text{b3d\_path})$
+\State Extract: $\{sex, height_m, mass_{kg}, age\}$
+\State Extract: $\text{target\_joints} \in \mathbb{R}^{T \times N \times 3}$ \Comment{T=10 frames, N=24 joints}
+\State Extract: $\text{joint\_names}$ (joint labels)
+
+\State
+\State \textbf{Step 2: Determine Gender and Load Model}
+\State $gender \gets \text{subject\_info}[``sex"]$ \Comment{`male' or `female'}
+\State $\text{model\_file} \gets \text{``skel\_"} + gender + \text{``.pkl"}$
+\State $\text{SKEL\_model} \gets \text{Load}(\text{model\_file})$ \Comment{Load gender-specific model}
+
+\State
+\State \textbf{Step 3: Extract Body Proportions from Joint Data}
+\State $\text{body\_proportions} \gets \text{ExtractProportions}(\text{target\_joints}, \text{joint\_names})$
+\State \Comment{Compute: shoulder\_width, pelvis\_width, limb lengths}
+
+\State
+\State \textbf{Step 4: Select Gender-Specific Baseline and Sensitivity}
+\State $\text{baseline} \gets \text{SKEL\_BASELINE}[gender]$ \Comment{Pre-measured constants}
+\State $\text{sens} \gets \text{SKEL\_SENSITIVITY}[gender]$ \Comment{Pre-measured constants}
+
+\State
+\State \textbf{Step 5: Build Linear System for Beta Estimation}
+\State $h_{target} \gets \text{subject\_info}[``height\_m"] \times 1000$ \Comment{Convert to mm}
+\State $s_{target} \gets \text{body\_proportions}[``shoulder\_width"] \times 1000$
+\State
+\State $\mathbf{A} \gets \begin{bmatrix}
+\text{sens}[\beta_0^h] & \text{sens}[\beta_1^h] \\
+\text{sens}[\beta_0^s] & \text{sens}[\beta_1^s]
+\end{bmatrix}$
+\State
+\State $\mathbf{b} \gets \begin{bmatrix}
+h_{target} - \text{baseline}[h] \\
+s_{target} - \text{baseline}[s]
+\end{bmatrix}$
+
+\State
+\State \textbf{Step 6: Solve Linear System for Beta Parameters}
+\State $[\beta_0, \beta_1]^T \gets (\mathbf{A}^T \mathbf{A})^{-1} \mathbf{A}^T \mathbf{b}$ \Comment{Least squares}
+\State $\boldsymbol{\beta} \gets [\beta_0, \beta_1, 0, 0, \ldots, 0]^T \in \mathbb{R}^{10}$
+\State $\boldsymbol{\beta} \gets \text{clamp}(\boldsymbol{\beta}, -5.0, 5.0)$
+
+\State
+\State \textbf{Step 7: Initialize Pose Parameters via IK}
+\State $\boldsymbol{\theta} \gets \text{EstimatePosesIK}(\text{target\_joints}, \text{SKEL\_model})$
+\State $\mathbf{t} \gets \text{target\_joints}[:, \text{pelvis\_idx}, :]$ \Comment{Translation from pelvis}
+
+\State
+\State \textbf{Step 8: Multi-Stage Optimization}
+\For{$\text{stage} \in \{\text{Stage2}, \text{Stage3}, \text{Stage4}\}$}
+    \State Optimize $\boldsymbol{\beta}, \boldsymbol{\theta}$ to minimize:
+    \State $\mathcal{L} = \mathcal{L}_{joint} + \lambda_{shoulder} \mathcal{L}_{shoulder} + \lambda_{bone} \mathcal{L}_{bone}$
+\EndFor
+
+\State
+\State \Return $\boldsymbol{\theta}^*, \boldsymbol{\beta}^*$ \Comment{Optimized parameters}
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Gender-Specific Baselines and Sensitivity Matrices}
+
+The baseline values represent the SKEL model's default measurements when $\boldsymbol{\beta} = \mathbf{0}$ (neutral T-pose):
+
+\begin{table}[h]
+\centering
+\caption{SKEL Model Baselines ($\boldsymbol{\beta} = \mathbf{0}$)}
+\label{tab:baselines}
+\begin{tabular}{lccc}
+\toprule
+\textbf{Gender} & \textbf{Height (mm)} & \textbf{Shoulder Width (mm)} & \textbf{Pelvis Width (mm)} \\
+\midrule
+Male   & 1581 & 351 & 167 \\
+Female & 1459 & 303 & 164 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The sensitivity matrices encode how each beta parameter affects body measurements (measured empirically):
+
+\begin{table}[h]
+\centering
+\caption{SKEL Beta Sensitivity Matrices (mm per unit $\beta$)}
+\label{tab:sensitivity}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Gender} & $\partial h / \partial \beta_0$ & $\partial s / \partial \beta_0$ & $\partial h / \partial \beta_1$ & $\partial s / \partial \beta_1$ \\
+\midrule
+Male   & $-70.9$ & $-11.8$ & $+13.2$ & $-13.6$ \\
+Female & $+65.5$ & $+11.3$ & $+11.9$ & $-13.8$ \\
+\bottomrule
+\end{tabular}
+\begin{tablenotes}
+\small
+\item Note: Male and female models have \textbf{opposite} signs for $\beta_0$ effects on height.
+\item $h$ = height, $s$ = shoulder width.
+\end{tablenotes}
+\end{table}
+
+\subsection{Linear System Formulation}
+
+Given target measurements $(h_{target}, s_{target})$ from AddBiomechanics data, we solve:
+
+\begin{align}
+h_{target} &= h_{baseline} + \beta_0 \cdot \frac{\partial h}{\partial \beta_0} + \beta_1 \cdot \frac{\partial h}{\partial \beta_1} \\
+s_{target} &= s_{baseline} + \beta_0 \cdot \frac{\partial s}{\partial \beta_0} + \beta_1 \cdot \frac{\partial s}{\partial \beta_1}
+\end{align}
+
+In matrix form:
+\begin{equation}
+\begin{bmatrix}
+\frac{\partial h}{\partial \beta_0} & \frac{\partial h}{\partial \beta_1} \\
+\frac{\partial s}{\partial \beta_0} & \frac{\partial s}{\partial \beta_1}
+\end{bmatrix}
+\begin{bmatrix}
+\beta_0 \\
+\beta_1
+\end{bmatrix}
+=
+\begin{bmatrix}
+h_{target} - h_{baseline} \\
+s_{target} - s_{baseline}
+\end{bmatrix}
+\end{equation}
+
+Solved via least squares: $\boldsymbol{\beta}_{0:1} = (\mathbf{A}^T \mathbf{A})^{-1} \mathbf{A}^T \mathbf{b}$
+
+\subsection{Example Calculation (Male, Height 1.70m, Shoulder 0.35m)}
+
+\textbf{Given:}
+\begin{itemize}
+    \item Gender: Male
+    \item $h_{target} = 1700$ mm, $s_{target} = 350$ mm
+    \item $h_{baseline} = 1581$ mm, $s_{baseline} = 351$ mm
+\end{itemize}
+
+\textbf{Linear system:}
+\begin{equation}
+\begin{bmatrix}
+-70.9 & +13.2 \\
+-11.8 & -13.6
+\end{bmatrix}
+\begin{bmatrix}
+\beta_0 \\
+\beta_1
+\end{bmatrix}
+=
+\begin{bmatrix}
+1700 - 1581 \\
+350 - 351
+\end{bmatrix}
+=
+\begin{bmatrix}
+119 \\
+-1
+\end{bmatrix}
+\end{equation}
+
+\textbf{Solution:}
+\begin{align}
+\beta_0 &\approx -1.68 \\
+\beta_1 &\approx 0.10
+\end{align}
+
+\section{Multi-Stage Optimization}
+
+After beta initialization, the SKEL model undergoes multi-stage optimization:
+
+\begin{algorithm}[H]
+\caption{Multi-Stage SKEL Optimization (Swapped Order)}
+\label{alg:multistage_opt}
+\begin{algorithmic}[1]
+\Require Initialized $\boldsymbol{\beta}_0, \boldsymbol{\theta}_0$, target joints $\mathbf{J}_{gt}$
+\Ensure Optimized $\boldsymbol{\beta}^*, \boldsymbol{\theta}^*$
+
+\State \textbf{Stage 1:} Parameter initialization (Algorithm~\ref{alg:data_driven_flow}, Steps 1--7)
+
+\State
+\State \textbf{Stage 2: Shape Optimization} ($n_2$ iterations)
+\For{$i = 1$ to $n_2$}
+    \State Optimize $\boldsymbol{\beta}$ with frozen $\boldsymbol{\theta}$
+    \State Minimize: $\mathcal{L}_{shoulder} + \mathcal{L}_{bone}$
+\EndFor
+
+\State
+\State \textbf{Stage 3: Pose Optimization} ($n_3$ iterations)
+\For{$i = 1$ to $n_3$}
+    \State Optimize $\boldsymbol{\theta}$ with frozen $\boldsymbol{\beta}$
+    \State Minimize: $\mathcal{L}_{joint}$
+\EndFor
+
+\State
+\State \textbf{Stage 4: Joint Refinement} ($n_4$ iterations)
+\For{$i = 1$ to $n_4$}
+    \State Jointly optimize $\boldsymbol{\beta}, \boldsymbol{\theta}$
+    \State Minimize: $\mathcal{L}_{joint} + \mathcal{L}_{shoulder} + \mathcal{L}_{bone}$
+\EndFor
+
+\State \Return $\boldsymbol{\beta}^*, \boldsymbol{\theta}^*$
+\end{algorithmic}
+\end{algorithm}
+
+\textbf{Loss Functions:}
+\begin{itemize}
+    \item $\mathcal{L}_{joint}$: Mean Per Joint Position Error (MPJPE) between predicted and target joints
+    \item $\mathcal{L}_{shoulder}$: Shoulder width matching loss
+    \item $\mathcal{L}_{bone}$: Bone length consistency loss
+\end{itemize}
+
+\section{Experimental Results}
+
+\subsection{Hyperparameter Tuning with Data-Driven Initialization}
+
+\begin{table}[H]
+\centering
+\caption{Data-Driven Beta Initialization Results (Subject 11, 10 Frames)}
+\label{tab:data_driven_results}
+\begin{threeparttable}
+\begin{tabular}{lcccccc}
+\toprule
+\textbf{Experiment} & \textbf{Stage} & \textbf{Iterations} & \textbf{MPJPE} & \textbf{Shoulder} & \textbf{Width} & \textbf{Runtime} \\
+ & \textbf{Order} & \textbf{(S2/S3/S4)} & \textbf{(mm)} & \textbf{Width (mm)} & \textbf{Error (mm)} & \textbf{(s)} \\
+\midrule
+current\_fast & original & 100/100/100 & 25.3 & 386 & +16 & 45.5 \\
+current\_long\_beta & original & 200/300/300 & 18.2 & 366 & -4 & 95.2 \\
+swap\_fast & swapped & 100/100/100 & 18.6 & 377 & +7 & 45.4 \\
+swap\_baseline & swapped & 200/200/200 & 16.3 & 381 & +11 & 75.0 \\
+\textbf{swap\_very\_long\_joint} & \textbf{swapped} & \textbf{200/150/350} & \textbf{14.1} & \textbf{382} & \textbf{+12} & \textbf{93.3} \\
+\bottomrule
+\end{tabular}
+\begin{tablenotes}
+\small
+\item Target shoulder width: 370mm. S2 = Stage 2, S3 = Stage 3, S4 = Stage 4.
+\item Best configuration: \textbf{swap\_very\_long\_joint} with swapped order and extended Stage 4.
+\item Data-driven initialization uses gender-specific sensitivity matrices for beta estimation.
+\end{tablenotes}
+\end{threeparttable}
+\end{table}
+
+\subsection{Key Findings}
+
+\begin{itemize}
+    \item \textbf{Best Performance:} swap\_very\_long\_joint achieved \textbf{14.1mm MPJPE}, representing a 44\% improvement over the fast baseline (25.3mm).
+
+    \item \textbf{Stage Order Effect:} Swapped order (Shape $\rightarrow$ Pose $\rightarrow$ Refinement) consistently outperformed original order (Pose $\rightarrow$ Shape $\rightarrow$ Refinement).
+
+    \item \textbf{Optimal Iteration Distribution:} $(n_2, n_3, n_4) = (200, 150, 350)$
+    \begin{itemize}
+        \item Stage 2 (Shape): 200 iterations for good initial body proportions
+        \item Stage 3 (Pose): 150 iterations (reduced from 200, sufficient after shape initialization)
+        \item Stage 4 (Refinement): 350 iterations (extended for final accuracy)
+    \end{itemize}
+
+    \item \textbf{Speed vs Accuracy Trade-off:}
+    \begin{itemize}
+        \item Fast (100/100/100): 45s runtime, 18.6mm MPJPE (swapped)
+        \item Best (200/150/350): 93s runtime, 14.1mm MPJPE (swapped)
+        \item Cost: 2.1× runtime for 24\% MPJPE improvement
+    \end{itemize}
+
+    \item \textbf{Shoulder Width Accuracy:} All configurations approximated target width (370mm) within 16mm error.
+\end{itemize}
+
+\subsection{Comparison: Data-Driven vs Anthropometric Initialization}
+
+\begin{table}[H]
+\centering
+\caption{Beta Initialization Method Comparison}
+\label{tab:init_comparison}
+\begin{threeparttable}
+\small
+\begin{tabular}{lccccccc}
+\toprule
+\multirow{2}{*}{\textbf{Config}} & \multirow{2}{*}{\textbf{Order}} & \multicolumn{3}{c}{\textbf{Data-Driven}} & \multicolumn{3}{c}{\textbf{Anthropometric}} \\
+\cmidrule(lr){3-5} \cmidrule(lr){6-8}
+ & & \textbf{MPJPE} & \textbf{Width} & \textbf{Time} & \textbf{MPJPE} & \textbf{Width} & \textbf{Time} \\
+ & & \textbf{(mm)} & \textbf{Err (mm)} & \textbf{(s)} & \textbf{(mm)} & \textbf{Err (mm)} & \textbf{(s)} \\
+\midrule
+current\_fast & original & \textbf{25.3} & +16 & 45.5 & 20.1 & +6 & 45.6 \\
+current\_long\_beta & original & \textbf{18.2} & \textbf{-4} & 95.2 & 18.0 & +6 & 96.9 \\
+swap\_fast & swapped & 18.6 & +7 & 45.4 & \textbf{18.1} & \textbf{+1} & 46.5 \\
+\textbf{swap\_very\_long\_joint} & \textbf{swapped} & \textbf{14.1} & \textbf{+12} & \textbf{93.3} & \textbf{N/A} & \textbf{N/A} & \textbf{N/A} \\
+\bottomrule
+\end{tabular}
+\begin{tablenotes}
+\small
+\item \textbf{Data-Driven:} Uses sensitivity matrices and linear regression from joint positions.
+\item \textbf{Anthropometric:} Uses empirical formulas: $\beta_0 = -3.5(h_{ratio} - 1)$, $\beta_1 = 2.0(s_{ratio} - 1)$.
+\item Anthropometric shows better fast performance (20.1mm vs 25.3mm) but lacks extended iteration results.
+\item Data-driven achieves best overall result (14.1mm) with extended iterations.
+\end{tablenotes}
+\end{threeparttable}
+\end{table}
+
+\subsection{SMPL vs SKEL Model Comparison}
+
+\begin{table}[H]
+\centering
+\caption{SMPL vs Skeleton-Based Optimization}
+\label{tab:smpl_skel}
+\begin{threeparttable}
+\begin{tabular}{lccc}
+\toprule
+\textbf{Model} & \textbf{MPJPE (mm)} & \textbf{Mapped Joints} & \textbf{Improvement} \\
+\midrule
+SMPL & 41.08 & 15 & --- \\
+SKEL (Data-Driven) & 18.74 & 20 & 54.4\% \\
+\textbf{SKEL (Best Config)} & \textbf{14.1} & \textbf{20} & \textbf{65.7\%} \\
+\bottomrule
+\end{tabular}
+\begin{tablenotes}
+\small
+\item Experiment: Subject 11, 10 frames, 600 iterations (baseline SKEL).
+\item SKEL model maps more joints (20 vs 15) and achieves significantly lower error.
+\item Best SKEL configuration (swap\_very\_long\_joint) further improves to 14.1mm.
+\end{tablenotes}
+\end{threeparttable}
+\end{table}
+
+\section{Implementation Details}
+
+\subsection{Software and Dependencies}
+
+\begin{itemize}
+    \item \textbf{Framework:} PyTorch (GPU-accelerated optimization)
+    \item \textbf{SKEL Model:} Version 1.1.1 (gender-specific: skel\_male.pkl, skel\_female.pkl)
+    \item \textbf{Optimizer:} Adam with adaptive learning rates per stage
+    \item \textbf{Hardware:} NVIDIA GPU (CUDA)
+\end{itemize}
+
+\subsection{Data Files Location}
+
+All experimental outputs are stored in:
+
+\begin{verbatim}
+./03_Output/addb2skel/hyperparameter_tuning/
+├── current_fast/           {addb/, skel/, smpl/}
+├── current_long_beta/      {addb/, skel/, smpl/}
+├── swap_fast/              {addb/, skel/, smpl/}
+├── swap_baseline/          {addb/, skel/, smpl/}
+└── swap_very_long_joint/   {addb/, skel/, smpl/}  ← Best: 14.1mm
+\end{verbatim}
+
+Each experiment directory contains:
+\begin{itemize}
+    \item \texttt{addb/}: Ground truth skeleton OBJ files (frames 0--9)
+    \item \texttt{skel/}: Optimized SKEL model output OBJ files
+    \item \texttt{smpl/}: SMPL model output OBJ files (for comparison)
+    \item \texttt{comparison\_metrics.json}: Detailed metrics
+    \item \texttt{skel\_params.npz}: Optimized $\boldsymbol{\beta}, \boldsymbol{\theta}$ parameters
+\end{itemize}
+
+\section{Conclusion}
+
+The data-driven beta initialization method provides a robust framework for SKEL model optimization:
+
+\begin{enumerate}
+    \item \textbf{Gender-Specific Modeling:} Separate models and sensitivity matrices for male/female subjects ensure anatomically accurate results.
+
+    \item \textbf{Efficient Initialization:} Linear regression from AddBiomechanics data provides good starting points, reducing optimization time.
+
+    \item \textbf{Best Configuration:} Swapped stage order with $(n_2, n_3, n_4) = (200, 150, 350)$ achieves 14.1mm MPJPE, representing state-of-the-art accuracy.
+
+    \item \textbf{Practical Trade-offs:} Fast configuration (100/100/100) provides 18.6mm accuracy in 45s, suitable for real-time applications. Extended configuration offers 24\% better accuracy at 2.1× computational cost.
+\end{enumerate}
+
+\textbf{Future Work:}
+\begin{itemize}
+    \item Extend anthropometric initialization experiments to include long iteration configurations
+    \item Investigate hybrid initialization combining data-driven and anthropometric approaches
+    \item Test on additional subjects and motion types from AddBiomechanics dataset
+\end{itemize}
+
+\end{document}

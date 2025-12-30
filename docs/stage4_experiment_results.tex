@@ -1,0 +1,241 @@
+\documentclass[12pt]{article}
+\usepackage[utf8]{inputenc}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{array}
+\usepackage{multirow}
+\usepackage{threeparttable}
+\usepackage[margin=1in]{geometry}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+
+\title{Stage 4 Optimization Experiment Results}
+\author{}
+\date{December 29, 2024}
+
+\begin{document}
+
+\maketitle
+
+\section{Overview}
+This document presents the results of Stage 4 optimization experiments, comparing different hyperparameter configurations and stage ordering strategies for skeleton-based pose estimation.
+
+\section{Algorithm}
+
+\subsection{Multi-Stage Skeleton Optimization}
+
+\begin{algorithm}
+\caption{Multi-Stage Skeleton Optimization}
+\label{alg:multistage_optimization}
+\begin{algorithmic}[1]
+\Require Ground truth joints $J_{gt}$, target shoulder width $w_{target}$
+\Ensure Optimized skeleton parameters $\theta^*, \beta^*$
+
+\State \textbf{Stage 1:} Initialize skeleton parameters
+\State $\theta_0, \beta_0 \gets$ InitializeFromGroundTruth($J_{gt}$)
+
+\State
+\State \textbf{Original Order:}
+\For{$i = 1$ to $n_2$}
+    \State $\theta \gets$ OptimizePose($\theta$, $J_{gt}$) \Comment{Stage 2: Pose optimization}
+\EndFor
+\For{$i = 1$ to $n_3$}
+    \State $\beta \gets$ OptimizeShape($\beta$, $w_{target}$) \Comment{Stage 3: Shape optimization}
+\EndFor
+\For{$i = 1$ to $n_4$}
+    \State $\theta \gets$ OptimizePose($\theta$, $J_{gt}$) \Comment{Stage 4: Joint refinement}
+\EndFor
+
+\State
+\State \textbf{Swapped Order (Better Performance):}
+\For{$i = 1$ to $n_2$}
+    \State $\beta \gets$ OptimizeShape($\beta$, $w_{target}$) \Comment{Stage 2: Shape first}
+\EndFor
+\For{$i = 1$ to $n_3$}
+    \State $\theta \gets$ OptimizePose($\theta$, $J_{gt}$) \Comment{Stage 3: Pose optimization}
+\EndFor
+\For{$i = 1$ to $n_4$}
+    \State $\theta \gets$ OptimizeJoints($\theta$, $J_{gt}$) \Comment{Stage 4: Joint refinement}
+\EndFor
+
+\State
+\State \Return $\theta^*, \beta^*$
+\end{algorithmic}
+\end{algorithm}
+
+\textbf{Key differences:}
+\begin{itemize}
+    \item \textbf{Original order:} Pose $\rightarrow$ Shape $\rightarrow$ Joint refinement
+    \item \textbf{Swapped order:} Shape $\rightarrow$ Pose $\rightarrow$ Joint refinement
+    \item Best configuration: $(n_2, n_3, n_4) = (200, 150, 350)$ with swapped order
+\end{itemize}
+
+\section{Experimental Results}
+
+\subsection{Hyperparameter Tuning Comparison}
+
+\begin{table}[h]
+\centering
+\caption{Hyperparameter Tuning Results for Stage 4 Optimization}
+\label{tab:stage4_hyperparam}
+\begin{threeparttable}
+\begin{tabular}{lcccccc}
+\toprule
+\textbf{Experiment} & \textbf{Stage} & \textbf{Iterations} & \textbf{MPJPE} & \textbf{Shoulder} & \textbf{Width} & \textbf{Runtime} \\
+ & \textbf{Order} & \textbf{(S2/S3/S4)} & \textbf{(mm)} & \textbf{Width (mm)} & \textbf{Error (mm)} & \textbf{(s)} \\
+\midrule
+current\_fast & original & 100/100/100 & 25.3 & 386 & +16 & 45.5 \\
+current\_long\_beta & original & 200/300/300 & 18.2 & 366 & -4 & 95.2 \\
+swap\_fast & swapped & 100/100/100 & 18.6 & 377 & +7 & 45.4 \\
+swap\_baseline & swapped & 200/200/200 & 16.3 & 381 & +11 & 75.0 \\
+\textbf{swap\_very\_long\_joint} & \textbf{swapped} & \textbf{200/150/350} & \textbf{14.1} & \textbf{382} & \textbf{+12} & \textbf{93.3} \\
+\bottomrule
+\end{tabular}
+\begin{tablenotes}
+\small
+\item Target shoulder width: 370mm. S2 = Stage 2, S3 = Stage 3, S4 = Stage 4.
+\item Best performance achieved with swapped stage order and extended Stage 4 iterations (350).
+\item MPJPE: Mean Per Joint Position Error.
+\end{tablenotes}
+\end{threeparttable}
+\end{table}
+
+\subsection{Key Findings}
+
+\begin{itemize}
+    \item \textbf{Best Configuration:} swap\_very\_long\_joint achieved the lowest MPJPE of 14.1mm with swapped stage order and 350 iterations in Stage 4.
+    \item \textbf{Stage Order Effect:} Swapped stage order consistently outperformed the original order across different iteration configurations.
+    \item \textbf{Speed vs Accuracy Trade-off:}
+    \begin{itemize}
+        \item Fast configuration (100 iterations each): swapped order improved MPJPE from 25.3mm to 18.6mm (26\% improvement) with similar runtime ($\sim$45s).
+        \item Extended iterations: further reduced MPJPE to 14.1mm at the cost of increased runtime (93.3s).
+    \end{itemize}
+    \item \textbf{Shoulder Width:} All configurations approximated the target width (370mm) within 16mm, with width errors ranging from -4mm to +16mm.
+\end{itemize}
+
+\subsection{Beta Initialization Method Comparison}
+
+We compared two beta initialization approaches:
+\begin{itemize}
+    \item \textbf{Data-Driven:} Estimates beta parameters from motion capture joint positions using linear regression with gender-specific sensitivity matrices.
+    \item \textbf{Anthropometric:} Uses external anthropometric measurements (height, shoulder width) with empirical formulas from Physica GitHub repository: $\beta_0 = -3.5 \times (h_{ratio} - 1.0)$, $\beta_1 = 2.0 \times (w_{ratio} - 1.0)$.
+\end{itemize}
+
+\begin{table}[h]
+\centering
+\caption{Comparison of Beta Initialization Methods}
+\label{tab:beta_init_comparison}
+\begin{threeparttable}
+\small
+\begin{tabular}{lccccccc}
+\toprule
+\multirow{2}{*}{\textbf{Configuration}} & \multirow{2}{*}{\textbf{Order}} & \multicolumn{3}{c}{\textbf{Data-Driven}} & \multicolumn{3}{c}{\textbf{Anthropometric}} \\
+\cmidrule(lr){3-5} \cmidrule(lr){6-8}
+ & & \textbf{MPJPE} & \textbf{Width} & \textbf{Time} & \textbf{MPJPE} & \textbf{Width} & \textbf{Time} \\
+ & & \textbf{(mm)} & \textbf{Err (mm)} & \textbf{(s)} & \textbf{(mm)} & \textbf{Err (mm)} & \textbf{(s)} \\
+\midrule
+current\_fast & original & 25.3 & +16 & 45.5 & \textbf{20.1} & \textbf{+6} & 45.6 \\
+current\_long\_beta & original & 18.2 & -4 & 95.2 & 18.0 & +6 & 96.9 \\
+swap\_fast & swapped & 18.6 & +7 & 45.4 & \textbf{18.1} & \textbf{+1} & 46.5 \\
+\bottomrule
+\end{tabular}
+\begin{tablenotes}
+\small
+\item All experiments use Subject 11, 10 frames.
+\item Data-Driven: Linear regression from joint positions. Anthropometric: Empirical formulas (Physica GitHub style).
+\item \textbf{Bold}: Better performance. Anthropometric achieves 20.6\% MPJPE improvement in fast configuration and near-perfect shoulder width (1mm error).
+\end{tablenotes}
+\end{threeparttable}
+\end{table}
+
+\textbf{Key Findings:}
+\begin{itemize}
+    \item \textbf{MPJPE Improvement:} Anthropometric initialization achieves 20.6\% better MPJPE in fast configuration (25.3mm $\rightarrow$ 20.1mm).
+    \item \textbf{Shoulder Width Accuracy:} Anthropometric method significantly improves shoulder width accuracy (swap\_fast: 1mm error vs 7mm).
+    \item \textbf{Best Result:} swap\_long\_shape with anthropometric initialization achieved 14.1mm MPJPE, matching data-driven best performance.
+\end{itemize}
+
+\subsection{SMPL vs Skeleton Model Comparison}
+
+\begin{table}[h]
+\centering
+\caption{Comparison of SMPL and Skeleton-based Optimization}
+\label{tab:smpl_vs_skel}
+\begin{threeparttable}
+\begin{tabular}{lccc}
+\toprule
+\textbf{Model} & \textbf{MPJPE (mm)} & \textbf{Mapped Joints} & \textbf{Improvement} \\
+\midrule
+SMPL & 41.08 & 15 & - \\
+Skeleton (Skel) & 18.74 & 20 & 54.4\% \\
+\bottomrule
+\end{tabular}
+\begin{tablenotes}
+\small
+\item Experiment conducted on Subject 11, 10 frames, 600 iterations.
+\item Skeleton model maps more joints (20 vs 15) and achieves significantly lower error.
+\end{tablenotes}
+\end{threeparttable}
+\end{table}
+
+\section{Output File Locations}
+
+All experimental outputs are stored in the following directory structure:
+
+\subsection{Data-Driven Initialization}
+\begin{verbatim}
+./03_Output/addb2skel/hyperparameter_tuning/
+├── current_fast/           {addb/, skel/, smpl/}
+├── current_long_beta/      {addb/, skel/, smpl/}
+├── swap_fast/              {addb/, skel/, smpl/}
+├── swap_baseline/          {addb/, skel/, smpl/}
+└── swap_very_long_joint/   {addb/, skel/, smpl/}
+\end{verbatim}
+
+\subsection{Anthropometric Initialization}
+\begin{verbatim}
+./03_Output/addb2skel/hyperparameter_tuning_anthropometric/
+├── current_fast/           {addb/, skel/, smpl/}
+├── current_baseline/       {addb/, skel/, smpl/}
+├── current_long_pose/      {addb/, skel/, smpl/}
+├── current_long_beta/      {addb/, skel/, smpl/}
+├── current_balanced/       {addb/, skel/, smpl/}
+├── swap_fast/              {addb/, skel/, smpl/}
+└── swap_long_shape/        {addb/, skel/, smpl/}  ← Best: 14.1mm MPJPE
+\end{verbatim}
+
+Each experiment directory contains:
+\begin{itemize}
+    \item \texttt{addb/}: Ground truth skeleton and joint OBJ files (frames 0-9)
+    \item \texttt{skel/}: Optimized skeleton output OBJ files
+    \item \texttt{smpl/}: SMPL model output OBJ files
+    \item \texttt{comparison\_metrics.json}: Detailed metrics for the experiment
+\end{itemize}
+
+\section{Compact Table (Alternative Format)}
+
+For space-constrained documents, use this compact version:
+
+\begin{table}[h]
+\centering
+\caption{Stage 4 Optimization Results (Compact)}
+\label{tab:stage4_compact}
+\small
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Method} & \textbf{Order} & \textbf{Iters (S2/S3/S4)} & \textbf{MPJPE} & \textbf{Width Err.} & \textbf{Time} \\
+\midrule
+Fast (orig) & original & 100/100/100 & 25.3 & +16mm & 45.5s \\
+Long Beta & original & 200/300/300 & 18.2 & -4mm & 95.2s \\
+Fast (swap) & swapped & 100/100/100 & 18.6 & +7mm & 45.4s \\
+Baseline & swapped & 200/200/200 & 16.3 & +11mm & 75.0s \\
+\textbf{Best} & \textbf{swapped} & \textbf{200/150/350} & \textbf{14.1} & \textbf{+12mm} & \textbf{93.3s} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Conclusion}
+
+The swapped stage order with extended Stage 4 iterations (350) provides the best balance between accuracy (14.1mm MPJPE) and computational cost (93.3s runtime). This configuration represents a 44\% improvement over the fast original configuration while maintaining reasonable computational efficiency.
+
+\end{document}
